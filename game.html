@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Farm RPG - Fixed Version</title>
+    
+    <script crossorigin src="https://unpkg.com/react@18.2.0/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18.2.0/umd/react-dom.development.js"></script>
+    <script crossorigin src="https://unpkg.com/konva@9.2.0/konva.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-konva@18.2.10/dist/react-konva.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; margin: 0; padding: 20px; background: #eef2f5; display: flex; height: 100vh; overflow: hidden; box-sizing: border-box; }
+        .sidebar { width: 240px; background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); display: flex; flex-direction: column; gap: 15px; margin-right: 20px; flex-shrink: 0; }
+        .game-wrapper { flex: 1; position: relative; border-radius: 12px; overflow: hidden; border: 4px solid #4a5d4b; background: #c8e6c9; box-shadow: inset 0 0 20px rgba(0,0,0,0.1); }
+        .item-card { padding: 12px; background: #fff; border: 1px solid #e0e0e0; cursor: grab; border-radius: 8px; display: flex; align-items: center; gap: 12px; font-weight: 500; transition: all 0.2s; box-shadow: 0 2px 4px rgba(0,0,0,0.02); }
+        .item-card:hover { border-color: #4CAF50; transform: translateY(-1px); box-shadow: 0 4px 8px rgba(76, 175, 80, 0.2); }
+        .item-card:active { cursor: grabbing; }
+        .btn { padding: 10px; background: #2c3e50; color: white; border: none; border-radius: 6px; cursor: pointer; font-weight: 600; text-align: center; transition: background 0.2s; }
+        .btn:hover { background: #34495e; }
+        .btn-toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 14px; user-select: none; }
+        .context-popup { position: absolute; background: white; padding: 15px; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.15); width: 220px; z-index: 1000; border: 1px solid #eee; animation: popIn 0.1s ease-out; }
+        .close-btn { float: right; cursor: pointer; color: #999; font-size: 18px; line-height: 1; }
+        .close-btn:hover { color: #333; }
+        @keyframes popIn { from { transform: scale(0.9); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+        input, textarea { width: 100%; padding: 8px; margin-top: 5px; box-sizing: border-box; border: 1px solid #ddd; border-radius: 4px; font-family: inherit; font-size: 13px; }
+        input:focus, textarea:focus { border-color: #4CAF50; outline: none; }
+        .inv-tag { display: inline-block; background: #f0f0f0; padding: 2px 6px; border-radius: 4px; font-size: 11px; margin: 2px; color: #555; border: 1px solid #ddd; }
+    </style>
+</head>
+<body>
+
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // Safety check
+        if (!window.ReactKonva) {
+            document.body.innerHTML = '<h2 style="color:red">Error: Libraries failed to load. Check your internet connection.</h2>';
+            throw new Error("ReactKonva missing");
+        }
+
+        const { useState, useEffect, useRef } = React;
+        const { Stage, Layer, Rect, Image: KonvaImage, Text, Group } = ReactKonva;
+
+        // --- MATH ENGINE ---
+        const calculateScale = (acres, canvasWidth) => {
+            // 1 Acre = 43560 sq ft. Side of square acre = 208.71 ft
+            const sideFt = Math.sqrt(acres * 43560);
+            return canvasWidth / sideFt; 
+        };
+
+        const getElementSize = (val, unit, scale) => {
+            // Convert everything to sq ft, then to linear side length, then to pixels
+            const sqFt = unit === 'acre' ? val * 43560 : val * 435.6;
+            return Math.sqrt(sqFt) * scale;
+        };
+
+        const checkCollision = (target, others) => {
+            const buffer = 5; 
+            return others.some(other => {
+                if (other.id === target.id) return false;
+                return (
+                    target.x < other.x + other.width + buffer &&
+                    target.x + target.width + buffer > other.x &&
+                    target.y < other.y + other.height + buffer &&
+                    target.y + target.height + buffer > other.y
+                );
+            });
+        };
+
+        // --- ASSETS ---
+        const ASSETS = {
+            house: 'https://cdn-icons-png.flaticon.com/512/609/609803.png',
+            tree: 'https://cdn-icons-png.flaticon.com/512/628/628283.png',
+            well: 'https://cdn-icons-png.flaticon.com/512/2933/2933861.png'
+        };
+
+        // --- COMPONENT: FARM ITEM ---
+        const FarmItem = ({ data, mode, proximity, allElements, onUpdate, onSelect }) => {
+            const [image, setImage] = useState(null);
+            const [isDragging, setIsDragging] = useState(false);
+            const [isValid, setIsValid] = useState(true);
+
+            useEffect(() => {
+                const img = new window.Image();
+                img.src = ASSETS[data.type] || ASSETS.tree;
+                img.onload = () => setImage(img);
+            }, [data.type]);
+
+            const handleDragMove = (e) => {
+                if (!proximity) return;
+                
+                // Logic: Check collision in real-time
+                const target = { ...data, x: e.target.x(), y: e.target.y() };
+                const collision = checkCollision(target, allElements);
+                setIsValid(!collision);
+            };
+
+            const handleDragEnd = (e) => {
+                setIsDragging(false);
+                // Logic: Snap back if invalid
+                if (proximity && !isValid) {
+                    e.target.to({ x: data.x, y: data.y, duration: 0.2, easing: Konva.Easings.EaseOut });
+                } else {
+                    onUpdate(data.id, { x: e.target.x(), y: e.target.y() });
+                }
+            };
+
+            return (
+                <Group
+                    x={data.x}
+                    y={data.y}
+                    draggable={mode === 'EDIT'}
+                    onDragStart={() => setIsDragging(true)}
+                    onDragMove={handleDragMove}
+                    onDragEnd={handleDragEnd}
+                    onContextMenu={(e) => {
+                        e.evt.preventDefault();
+                        onSelect(data.id, { x: e.evt.clientX, y: e.evt.clientY });
+                    }}
+                >
+                    {/* Glow Effect */}
+                    <Rect 
+                        width={data.width} height={data.height} 
+                        stroke={isDragging ? (isValid ? '#4CAF50' : '#FF5252') : 'transparent'}
+                        strokeWidth={isDragging ? 4 : 0} 
+                        cornerRadius={8}
+                        shadowBlur={isDragging ? 15 : 0}
+                        shadowColor={isValid ? 'green' : 'red'}
+                    />
+                    
+                    {image && (
+                        <KonvaImage 
+                            image={image} 
+                            width={data.width} 
+                            height={data.height} 
+                            opacity={isDragging ? 0.8 : 1} 
+                        />
+                    )}
+                    
+                    {mode === 'EDIT' && (
+                        <Text 
+                            text={data.type.toUpperCase()} 
+                            y={data.height + 5} 
+                            width={data.width} 
+                            align="center"
+                            fontSize={10} 
+                            fontStyle="bold"
+                            fill="#333" 
+                        />
+                    )}
+                </Group>
+            );
+        };
+
+        // --- COMPONENT: CONTEXT MENU (HTML OVERLAY) ---
+        const ContextMenu = ({ pos, data, onClose, onSave }) => {
+            const [desc, setDesc] = useState(data.meta?.desc || '');
+
+            return (
+                <div className="context-popup" style={{ top: pos.y, left: pos.x }}>
+                    <div className="close-btn" onClick={onClose}>&times;</div>
+                    <h3 style={{margin:'0 0 10px 0', fontSize:16, textTransform:'capitalize'}}>{data.type}</h3>
+                    
+                    <label style={{fontSize:11, fontWeight:'bold', color:'#666'}}>DESCRIPTION</label>
+                    <textarea 
+                        rows="2" 
+                        value={desc} 
+                        onChange={e => setDesc(e.target.value)} 
+                        onBlur={() => onSave(data.id, {desc})} 
+                        placeholder="Add details..."
+                    />
+                    
+                    {(data.type === 'house' || data.type === 'well') && (
+                        <div style={{marginTop:10}}>
+                            <label style={{fontSize:11, fontWeight:'bold', color:'#666'}}>INVENTORY / STATS</label>
+                            <div style={{background:'#f9f9f9', padding:8, borderRadius:4, minHeight:30, border:'1px solid #eee'}}>
+                                {(data.meta?.inv || []).length === 0 
+                                    ? <span style={{color:'#aaa', fontSize:12}}>Empty</span>
+                                    : (data.meta?.inv || []).map((item, i) => <span key={i} className="inv-tag">{item}</span>)
+                                }
+                            </div>
+                            <button className="btn" style={{marginTop:5, width:'100%', padding:6, fontSize:12}} onClick={() => {
+                                const item = prompt("Add Item (e.g. 'Hammer' or 'Water Lvl: 10ft')");
+                                if(item) onSave(data.id, { inv: [...(data.meta?.inv || []), item] });
+                            }}>+ Add Entry</button>
+                        </div>
+                    )}
+                    <button style={{marginTop:15, background:'none', border:'none', color:'#d32f2f', fontSize:12, cursor:'pointer', width:'100%', textAlign:'left', padding:0}} 
+                        onClick={() => { if(confirm('Delete this item?')) { onSave(data.id, null); onClose(); } }}>
+                        🗑️ Delete Object
+                    </button>
+                </div>
+            );
+        };
+
+        // --- MAIN APPLICATION ---
+        const App = () => {
+            const [elements, setElements] = useState([]);
+            const [mode, setMode] = useState('EDIT');
+            const [proximity, setProximity] = useState(true);
+            const [menu, setMenu] = useState(null); // {id, x, y}
+            
+            // Calculate Scale for 800px wide canvas = 1 Acre
+            const CANVAS_WIDTH = 800;
+            const SCALE = calculateScale(1.0, CANVAS_WIDTH);
+
+            const handleDrop = (e) => {
+                e.preventDefault();
+                const type = e.dataTransfer.getData('type');
+                if (!type) return;
+
+                // Get coordinates relative to the Stage
+                const stageContainer = e.target.closest('.game-wrapper');
+                const rect = stageContainer.getBoundingClientRect();
+                const x = e.clientX - rect.left;
+                const y = e.clientY - rect.top;
+
+                // Requirement #4: Area Logic
+                let areaCents = 1; // default
+                if (type === 'house') areaCents = 10;
+                if (type === 'well') areaCents = 5;
+
+                const sizePx = getElementSize(areaCents, 'cent', SCALE);
+
+                const newEl = {
+                    id: Date.now(),
+                    type,
+                    x: x - (sizePx/2), // Center on mouse
+                    y: y - (sizePx/2),
+                    width: sizePx,
+                    height: sizePx,
+                    meta: { desc: '', inv: [] }
+                };
+                setElements(prev => [...prev, newEl]);
+            };
+
+            const updateElement = (id, changes) => {
+                if (changes === null) {
+                    setElements(prev => prev.filter(e => e.id !== id)); // Delete
+                } else {
+                    setElements(prev => prev.map(e => e.id === id ? { ...e, ...changes } : e)); // Update
+                }
+            };
+
+            const saveMeta = (id, metaUpdate) => {
+                if (metaUpdate === null) {
+                    updateElement(id, null);
+                } else {
+                    setElements(prev => prev.map(e => e.id === id ? { ...e, meta: { ...e.meta, ...metaUpdate } } : e));
+                }
+            };
+
+            return (
+                <div style={{display:'flex', height:'100%', width:'100%'}} onClick={() => setMenu(null)}>
+                    
+                    {/* LEFT PANEL */}
+                    <div className="sidebar">
+                        <h2 style={{margin:0, color:'#2c3e50'}}>🚜 Farm RPG</h2>
+                        <div style={{fontSize:12, color:'#7f8c8d'}}>One Acre Management System</div>
+                        
+                        <div style={{marginTop:10}}>
+                            <button className="btn" style={{width:'100%', background: mode==='EDIT'?'#2c3e50':'#27ae60'}} 
+                                onClick={() => setMode(m => m === 'EDIT' ? 'VIEW' : 'EDIT')}>
+                                {mode === 'EDIT' ? '🛠️ EDIT MODE' : '👁️ VIEW MODE'}
+                            </button>
+                        </div>
+                        
+                        <label className="btn-toggle">
+                            <input type="checkbox" checked={proximity} onChange={() => setProximity(!proximity)} />
+                            <span>Proximity Physics</span>
+                        </label>
+
+                        <hr style={{width:'100%', border:'0', borderTop:'1px solid #eee', margin:'10px 0'}}/>
+
+                        {mode === 'EDIT' ? (
+                            <div style={{display:'flex', flexDirection:'column', gap:10}}>
+                                <h4 style={{margin:0, fontSize:12, textTransform:'uppercase', color:'#999'}}>Assets</h4>
+                                
+                                <div className="item-card" draggable onDragStart={e => e.dataTransfer.setData('type', 'house')}>
+                                    <img src={ASSETS.house} width="24" />
+                                    <div>
+                                        <div style={{fontSize:13}}>Farm House</div>
+                                        <div style={{fontSize:10, color:'#666'}}>10 Cents</div>
+                                    </div>
+                                </div>
+
+                                <div className="item-card" draggable onDragStart={e => e.dataTransfer.setData('type', 'well')}>
+                                    <img src={ASSETS.well} width="24" />
+                                    <div>
+                                        <div style={{fontSize:13}}>Water Well</div>
+                                        <div style={{fontSize:10, color:'#666'}}>5 Cents</div>
+                                    </div>
+                                </div>
+
+                                <div className="item-card" draggable onDragStart={e => e.dataTransfer.setData('type', 'tree')}>
+                                    <img src={ASSETS.tree} width="24" />
+                                    <div>
+                                        <div style={{fontSize:13}}>Coco Tree</div>
+                                        <div style={{fontSize:10, color:'#666'}}>1 Cent</div>
+                                    </div>
+                                </div>
+                            </div>
+                        ) : (
+                            <div style={{padding:15, background:'#f8f9fa', borderRadius:8, fontSize:13, color:'#555', lineHeight:1.5}}>
+                                <strong>View Mode Active</strong><br/>
+                                You can pan around or click objects to view their details. Dragging is disabled.
+                            </div>
+                        )}
+                    </div>
+
+                    {/* CANVAS AREA */}
+                    <div className="game-wrapper" onDragOver={e => e.preventDefault()} onDrop={handleDrop}>
+                        <div style={{position:'absolute', top:10, left:10, zIndex:10, background:'rgba(255,255,255,0.8)', padding:'5px 10px', borderRadius:20, fontSize:12, fontWeight:'bold'}}>
+                            Farm Area: 1.00 Acre
+                        </div>
+
+                        <Stage width={CANVAS_WIDTH} height={window.innerHeight}>
+                            <Layer>
+                                {/* Grass Texture (Simple Rect for now) */}
+                                <Rect width={CANVAS_WIDTH} height={window.innerHeight} fill="#c8e6c9" />
+                                
+                                {/* Grid Lines (Optional visual) */}
+                                {[...Array(20)].map((_, i) => (
+                                    <Rect key={i} x={i * 50} y={0} width={1} height={window.innerHeight} fill="rgba(0,0,0,0.05)" />
+                                ))}
+
+                                {elements.map(el => (
+                                    <FarmItem 
+                                        key={el.id} 
+                                        data={el} 
+                                        mode={mode} 
+                                        proximity={proximity} 
+                                        allElements={elements}
+                                        onUpdate={updateElement}
+                                        onSelect={(id, pos) => setMenu({id, ...pos})}
+                                    />
+                                ))}
+                            </Layer>
+                        </Stage>
+                        
+                        {/* Context Menu Overlay */}
+                        {menu && elements.find(e => e.id === menu.id) && (
+                            <div onClick={e => e.stopPropagation()}>
+                                <ContextMenu 
+                                    pos={menu} 
+                                    data={elements.find(e => e.id === menu.id)} 
+                                    onClose={() => setMenu(null)}
+                                    onSave={saveMeta}
+                                />
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
